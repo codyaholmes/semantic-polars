@@ -1,0 +1,98 @@
+id: lookupvalue-blank
+description: >-
+  LOOKUPVALUE searching for BLANK finds only rows whose value is BLANK, in Whole Number and
+  Text columns alike. BLANK doesn't find 0 or empty text, and 0 or empty text doesn't find
+  BLANK. The blank row that unmatched keys add to a table is never found.
+source: powerbi
+reference: Power BI Desktop, query tool, made-up test data (tables Lk*, Emp and Line in Test Landing)
+powerbi_version: Analysis Services engine 17.0.93.23
+model:
+  tables:
+    LkInt:
+      columns:
+        k: integer
+        name: string
+      rows:
+      - [1, one]
+      - [0, zero]
+      - [null, blank]
+    LkInt2:
+      columns:
+        k: integer
+        name: string
+      rows:
+      - [1, one]
+      - [null, blank]
+    LkInt3:
+      columns:
+        k: integer
+        name: string
+      rows:
+      - [1, one]
+      - [0, zero]
+    LkTxt:
+      columns:
+        k: string
+        name: string
+      rows:
+      - [x, ex]
+      - ['', empty]
+      - [null, blank]
+    LkTxt2:
+      columns:
+        k: string
+        name: string
+      rows:
+      - [x, ex]
+      - ['', empty]
+    Emp:
+      columns:
+        EmpID: string
+        EmpName: string
+      rows:
+      - ['10', Ann]
+      - ['20', Bob]
+    Line:
+      columns:
+        INV: string
+        StaffID: integer
+        x: decimal
+      rows:
+      - [a, 10, 1]
+      - [a, 20, 2]
+      - [b, 10, 4]
+      - [c, 30, 8]
+  relationships:
+  - from: Line[StaffID]
+    to: Emp[EmpID]
+python: |
+  result = model.evaluate(ROW(
+      "int", LOOKUPVALUE(LkInt["name"], LkInt["k"], BLANK(), "multi"),
+      "int0", LOOKUPVALUE(LkInt["name"], LkInt["k"], 0, "multi"),
+      "int2", LOOKUPVALUE(LkInt2["name"], LkInt2["k"], BLANK()),
+      "int3", LOOKUPVALUE(LkInt3["name"], LkInt3["k"], BLANK()),
+      "txt", LOOKUPVALUE(LkTxt["name"], LkTxt["k"], BLANK(), "multi"),
+      "txtEmpty", LOOKUPVALUE(LkTxt["name"], LkTxt["k"], "", "multi"),
+      "txt2", LOOKUPVALUE(LkTxt2["name"], LkTxt2["k"], BLANK()),
+      "int3x", LOOKUPVALUE(LkInt3["name"], LkInt3["k"], 5),
+      "blankRow", LOOKUPVALUE(Emp["EmpName"], Emp["EmpID"], BLANK(), "none"),
+      "vals", COUNTROWS(VALUES(Emp["EmpID"])),
+  ))
+dax: |
+  EVALUATE
+      ROW("int", LOOKUPVALUE(LkInt[name], LkInt[k], BLANK(), "multi"), "int0", LOOKUPVALUE(LkInt[name], LkInt[k], 0, "multi"), "int2", LOOKUPVALUE(LkInt2[name], LkInt2[k], BLANK()), "int3", LOOKUPVALUE(LkInt3[name], LkInt3[k], BLANK()), "txt", LOOKUPVALUE(LkTxt[name], LkTxt[k], BLANK(), "multi"), "txtEmpty", LOOKUPVALUE(LkTxt[name], LkTxt[k], "", "multi"), "txt2", LOOKUPVALUE(LkTxt2[name], LkTxt2[k], BLANK()), "int3x", LOOKUPVALUE(LkInt3[name], LkInt3[k], 5), "blankRow", LOOKUPVALUE(Emp[EmpName], Emp[EmpID], BLANK(), "none"), "vals", COUNTROWS(VALUES(Emp[EmpID])))
+expected:
+  ordered: false
+  columns:
+    '[int]': string
+    '[int0]': string
+    '[int2]': string
+    '[int3]': string
+    '[txt]': string
+    '[txtEmpty]': string
+    '[txt2]': string
+    '[int3x]': string
+    '[blankRow]': string
+    '[vals]': integer
+  rows:
+  - [blank, zero, blank, null, blank, empty, null, null, none, 3]

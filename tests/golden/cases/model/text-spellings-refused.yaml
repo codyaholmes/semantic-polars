@@ -1,0 +1,23 @@
+id: text-spellings-refused
+description: >
+  With text_spellings="refuse" (strict mode, for sources whose row order may differ
+  from Power BI's load order) the engine refuses to show text values that differ only
+  by case, since Power BI shows whichever spelling it loaded first.
+source: documented
+reference: https://community.fabric.microsoft.com/t5/Issues/Values-of-a-Different-Case-are-Automatically-Changed-When-Loaded/idi-p/3611059
+powerbi_version: null
+model:
+  options: {text_spellings: refuse}
+  tables:
+    Customers:
+      columns: {Acct: integer, First: string}
+      rows:
+        - [1, Ana]
+        - [2, ana]
+python: |
+  result = model.evaluate(SUMMARIZECOLUMNS(Customers["First"], {"N": COUNTROWS(Customers)}))
+dax: |
+  EVALUATE
+      SUMMARIZECOLUMNS(Customers[First], "N", COUNTROWS(Customers))
+expected:
+  error: {type: NotSupportedError, message_matches: "text_spellings"}

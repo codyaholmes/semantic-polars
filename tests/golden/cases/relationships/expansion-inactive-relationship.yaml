@@ -1,0 +1,74 @@
+id: expansion-inactive-relationship
+description: >-
+  A table expands only through relationships active in the filter context. With Cust's
+  relationship to Dates inactive, Cust as a filter or in ALL(Cust) leaves Dates alone; once
+  an outer CALCULATE's USERELATIONSHIP activates it, both reach Dates. An active relationship
+  (Inv to Cust) always expands.
+source: powerbi
+reference: Power BI Desktop, query tool, made-up test data (tables Inv, Cust and Dates in Test Landing, where Txn's active relationship also reaches Dates; no query here reads Txn's rows)
+powerbi_version: Analysis Services engine 17.0.93.23
+model:
+  tables:
+    Dates:
+      calendar: {start: 2023-01-01, end: 2024-12-31}
+    Cust:
+      columns:
+        CustID: integer
+        FirstDate: date
+      rows:
+      - [1, 2023-01-05]
+      - [2, 2023-02-10]
+      - [3, 2023-02-10]
+    Inv:
+      columns:
+        INV: string
+        CustID: integer
+      rows:
+      - [a, 1]
+      - [b, 2]
+      - [c, 2]
+    Txn:
+      columns:
+        TxnID: integer
+        TxnDate: date
+      rows:
+      - [1, 2023-03-01]
+  relationships:
+  - from: Txn[TxnDate]
+    to: Dates[Date]
+  - from: Inv[CustID]
+    to: Cust[CustID]
+  - from: Cust[FirstDate]
+    to: Dates[Date]
+    active: false
+python: |
+  use = USERELATIONSHIP(Cust["FirstDate"], Dates["Date"])
+  day = Dates["Month"] == "2023-01"
+  result = model.evaluate(ROW(
+      'all', COUNTROWS(Dates),
+      'byCust', CALCULATE(COUNTROWS(Dates), Cust),
+      'byCust1', CALCULATE(COUNTROWS(Dates), FILTER(Cust, Cust["CustID"] == 1)),
+      'byInv', CALCULATE(COUNTROWS(Dates), Inv),
+      'outerUse', CALCULATE(CALCULATE(COUNTROWS(Dates), Cust), use),
+      'custByInv', CALCULATE(COUNTROWS(Cust), Inv),
+      'allCust', CALCULATE(CALCULATE(COUNTROWS(Dates), ALL(Cust)), day),
+      'allCustUse', CALCULATE(CALCULATE(COUNTROWS(Dates), ALL(Cust)), day, use),
+      'allInv', CALCULATE(CALCULATE(COUNTROWS(Cust), ALL(Inv)), Cust["CustID"] == 1),
+  ))
+dax: |
+  EVALUATE
+      ROW("all", COUNTROWS(Dates), "byCust", CALCULATE(COUNTROWS(Dates), Cust), "byCust1", CALCULATE(COUNTROWS(Dates), FILTER(Cust, Cust[CustID] = 1)), "byInv", CALCULATE(COUNTROWS(Dates), Inv), "outerUse", CALCULATE(CALCULATE(COUNTROWS(Dates), Cust), USERELATIONSHIP(Cust[FirstDate], Dates[Date])), "custByInv", CALCULATE(COUNTROWS(Cust), Inv), "allCust", CALCULATE(CALCULATE(COUNTROWS(Dates), ALL(Cust)), Dates[Month] = "2023-01"), "allCustUse", CALCULATE(CALCULATE(COUNTROWS(Dates), ALL(Cust)), Dates[Month] = "2023-01", USERELATIONSHIP(Cust[FirstDate], Dates[Date])), "allInv", CALCULATE(CALCULATE(COUNTROWS(Cust), ALL(Inv)), Cust[CustID] = 1))
+expected:
+  ordered: false
+  columns:
+    '[all]': integer
+    '[byCust]': integer
+    '[byCust1]': integer
+    '[byInv]': integer
+    '[outerUse]': integer
+    '[custByInv]': integer
+    '[allCust]': integer
+    '[allCustUse]': integer
+    '[allInv]': integer
+  rows:
+  - [731, 731, 731, 731, 2, 2, 31, 731, 3]

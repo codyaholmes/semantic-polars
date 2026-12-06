@@ -1,0 +1,23 @@
+# Dependabot version updates. Security updates for vulnerable dependencies are turned on
+# separately in Settings -> Code security -> Dependabot security updates.
+version: 2
+updates:
+  # Actions used by .github/workflows (checkout, setup-python).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Dependencies in pyproject.toml. This is a library, so keep the minimum versions
+  # users can install unless a newer one is actually required.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    versioning-strategy: increase-if-necessary
+    groups:
+      python:
+        patterns: ["*"]

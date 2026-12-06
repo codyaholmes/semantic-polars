@@ -1,0 +1,70 @@
+id: calculated-columns-transition-unfiltered
+description: >-
+  On a table with no key column, several CALCULATE columns are not a circular dependency when
+  each reads only a table this one can't filter (Pay, reached only through Inv's one side),
+  or keeps only some columns with ALLEXCEPT. Power BI's INFO.CALCDEPENDENCY lists only the
+  columns they name.
+source: powerbi
+reference: Power BI Desktop, calculated columns on made-up test data (tables Line, Inv and Pay in Test Landing)
+powerbi_version: Analysis Services engine 17.0.93.23
+model:
+  tables:
+    Inv:
+      columns:
+        INV: string
+        CustID: integer
+      rows:
+      - [a, 1]
+      - [b, 2]
+      - [c, 2]
+    Line:
+      columns:
+        INV: string
+        StaffID: integer
+        x: decimal
+      rows:
+      - [a, 10, 1]
+      - [a, 20, 2]
+      - [b, 10, 4]
+      - [c, 30, 8]
+    Pay:
+      columns:
+        INV: string
+        amt: decimal
+      rows:
+      - [a, 10]
+      - [a, 15]
+      - [b, 20]
+  relationships:
+  - from: Line[INV]
+    to: Inv[INV]
+  - from: Pay[INV]
+    to: Inv[INV]
+python: |
+  model.add_column(Line, "Paid", model.parse_dax("VAR i = Line[INV] RETURN CALCULATE(MAX(Pay[amt]), Pay[INV] = i)"))
+  model.add_column(Line, "Paid2", model.parse_dax("VAR i = Line[INV] RETURN CALCULATE(MIN(Pay[amt]), Pay[INV] = i)"))
+  model.add_column(Line, "InvTotal", model.parse_dax("CALCULATE(SUM(Line[x]), ALLEXCEPT(Line, Line[INV]))"))
+  result = model.evaluate(SUMMARIZECOLUMNS(
+      Line["INV"], Line["StaffID"], Line["Paid"], Line["Paid2"], Line["InvTotal"], {"N": COUNTROWS(Line)}
+  ))
+dax: |
+  DEFINE
+      COLUMN Line[Paid] = VAR i = Line[INV] RETURN CALCULATE(MAX(Pay[amt]), Pay[INV] = i)
+      COLUMN Line[Paid2] = VAR i = Line[INV] RETURN CALCULATE(MIN(Pay[amt]), Pay[INV] = i)
+      COLUMN Line[InvTotal] = CALCULATE(SUM(Line[x]), ALLEXCEPT(Line, Line[INV]))
+  EVALUATE
+      SUMMARIZECOLUMNS(Line[INV], Line[StaffID], Line[Paid], Line[Paid2], Line[InvTotal], "N", COUNTROWS(Line))
+expected:
+  ordered: false
+  columns:
+    Line[INV]: string
+    Line[StaffID]: integer
+    Line[Paid]: decimal
+    Line[Paid2]: decimal
+    Line[InvTotal]: decimal
+    '[N]': integer
+  rows:
+  - [a, 10, 15, 10, 3, 1]
+  - [a, 20, 15, 10, 3, 1]
+  - [b, 10, 20, 20, 4, 1]
+  - [c, 30, null, null, 8, 1]

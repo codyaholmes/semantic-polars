@@ -1,0 +1,45 @@
+id: bare-name-of-model-column
+description: >-
+  A bare [INV] reads the row's Line[INV] when the row comes from a table like VALUES(Line[INV])
+  or SUMMARIZE, where the column keeps its full name. A column SELECTCOLUMNS renames can't be
+  read by the model name (Power BI: "Column 'StaffID' cannot be found").
+source: powerbi
+reference: Power BI Desktop, query tool, made-up test data (table Line in Test Landing)
+powerbi_version: Analysis Services engine 17.0.93.23
+model:
+  tables:
+    Line:
+      columns:
+        INV: string
+        StaffID: integer
+        x: decimal
+      rows:
+      - [a, 10, 1]
+      - [a, 20, 2]
+      - [b, 10, 4]
+      - [c, 30, 8]
+  relationships: []
+python: |
+  inv = VALUES(Line["INV"])
+  codes = SELECTCOLUMNS(inv, {"@c": inv["INV"]})
+  others = SELECTCOLUMNS(FILTER(inv, inv["INV"] != "b"), {"@c": inv["INV"]})
+  opt = VALUES(Line["StaffID"])
+  summary = SUMMARIZE(Line, Line["StaffID"])
+  result = model.evaluate(ROW(
+      "a", CONCATENATEX(codes, codes["@c"], ",", codes["@c"], ASC),
+      "b", SUMX(opt, opt["StaffID"]),
+      "c", COUNTROWS(INTERSECT(codes, others)),
+      "d", SUMX(summary, summary["StaffID"]),
+  ))
+dax: |
+  EVALUATE
+      ROW("a", CONCATENATEX(SELECTCOLUMNS(VALUES(Line[INV]), "@c", [INV]), [@c], ",", [@c], ASC), "b", SUMX(VALUES(Line[StaffID]), [StaffID]), "c", COUNTROWS(INTERSECT(SELECTCOLUMNS(VALUES(Line[INV]), "@c", [INV]), SELECTCOLUMNS(FILTER(VALUES(Line[INV]), [INV] <> "b"), "@c", [INV]))), "d", SUMX(SUMMARIZE(Line, Line[StaffID]), [StaffID]))
+expected:
+  ordered: false
+  columns:
+    '[a]': string
+    '[b]': integer
+    '[c]': integer
+    '[d]': integer
+  rows:
+  - ["a,b,c", 60, 2, 60]
