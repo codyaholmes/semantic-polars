@@ -4,6 +4,10 @@ semantic-polars returns data and metadata: Polars frames, display names, descrip
 format strings. Drawing them is your app's job. This guide shows patterns for doing that
 in Streamlit, in your own app code, so you stay in control of every chart and table.
 
+If you want ready-made slicers, cards, tables and charts, or their page-filtered data
+without writing the queries, start with the `pst` helpers and `report.*_data` calls in
+[Recipes](recipes.md#10-customize-a-visual-or-draw-your-own).
+
 It assumes you have a model (see [Building a model](building-a-model.md)).
 
 > The code blocks on this page make up a small, working app. The first block is
