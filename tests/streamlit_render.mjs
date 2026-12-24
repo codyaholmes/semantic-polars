@@ -15,7 +15,18 @@ const find = (prefix) => {
 // The bundles read a few browser globals when they load.
 globalThis.window ??= globalThis;
 
-const sprintfModule = await import(find("sprintfjs."));
+// Since Streamlit 1.69 the sprintf bundle imports one null check from the app's entry
+// bundle, which only runs in a browser. It is used for named arguments ("%(name)s")
+// alone, which no case here has, so replace that import with the same check.
+const entryImport = /import\{\w+ as (\w+)\}from"\.\/index\.[^"]+";/;
+const sprintfUrl = find("sprintfjs.");
+const sprintfSource = readFileSync(new URL(sprintfUrl), "utf8");
+const sprintfModule = await import(
+  entryImport.test(sprintfSource)
+    ? "data:text/javascript," +
+        encodeURIComponent(sprintfSource.replace(entryImport, "const $1=(v)=>v==null;"))
+    : sprintfUrl
+);
 const sprintf = Object.values(sprintfModule).find((f) => typeof f === "function");
 
 const momentModule = await import(find("moment."));
