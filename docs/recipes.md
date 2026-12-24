@@ -9,8 +9,8 @@ use the coffee and tea star schema in the playground data (`playground-data/` in
 project files), which has the same shape.
 
 > Every `python` block on this page runs in a test (`tests/test_docs.py`). The blocks
-> before [the Streamlit page](#9-a-streamlit-page) run as `model.py`, and the block that
-> starts with `# app.py` runs with Streamlit's test runner. So the recipes stay correct
+> before [the Streamlit page](#9-a-streamlit-page) run as `model.py`, and the blocks that
+> start with `# app.py` run with Streamlit's test runner. So the recipes stay correct
 > as the library changes.
 
 **Contents**
@@ -24,9 +24,10 @@ project files), which has the same shape.
 7. [Check a number against Power BI](#7-check-a-number-against-power-bi)
 8. [Cards and tables for any front end](#8-cards-and-tables-for-any-front-end)
 9. [A Streamlit page](#9-a-streamlit-page)
-10. [Running totals and percent of parent](#10-running-totals-and-percent-of-parent)
-11. [Start from a Power BI model](#11-start-from-a-power-bi-model)
-12. [Pitfalls](#12-pitfalls)
+10. [Customize a visual, or draw your own](#10-customize-a-visual-or-draw-your-own)
+11. [Running totals and percent of parent](#11-running-totals-and-percent-of-parent)
+12. [Start from a Power BI model](#12-start-from-a-power-bi-model)
+13. [Pitfalls](#13-pitfalls)
 
 ## 1. Set up a project
 
@@ -326,14 +327,32 @@ report = Report(model)
 report.select(Date["Year"], [2025])  # a slicer; an empty list clears it
 report.select(Store["Channel"], ["In store"])
 
-card = report.card(sales_amount)
+card = report.card_data(sales_amount)
 assert (card.label, card.text) == ("Sales", "$30")  # display name, formatted value
 
-visual = report.table([Product["Category"]], [sales_amount, model["Margin %"]])
+visual = report.table_data([Product["Category"]], [sales_amount, model["Margin %"]])
 visual.data  # raw values: columns "Product[Category]", "[Sales Amount]", "[Margin %]"
 visual.text  # the same rows as text, headed "Category", "Sales", "Margin %"
 assert visual.text["Category"].to_list() == ["Coffee", "Tea", "Total"]
+
+chart = report.chart_data(Date["Month"], sales_amount, series=Product["Category"])
+chart.frame  # one row per point: x, x_label, series, value, text
+assert (chart.x_title, chart.y_title, chart.x_order) == ("Month", "Sales", ["Feb"])
+
+slicer = report.slicer_data(Product["Category"])
+assert (slicer.label, slicer.members, slicer.selected) == ("Category", ["Coffee", "Tea"], [])
+slicer.select("Tea")  # writes the pick to the report, so later calls are filtered
+slicer.clear()
 ```
+
+| Call | Returns |
+|---|---|
+| `report.card_data(measure, delta=...)` | `label`, `value`, `text`, `help`, `delta_value`, `delta_text`. Pass `label=`, `help=` or `format_string=` to replace the measure's own. |
+| `report.table_data(rows, values)` | `data` (raw), `text` (formatted) and `labeled()` (raw, with display names as headers). |
+| `report.chart_data(x, values, series=...)` | `frame` in tidy form, `x_title`, `y_title`, `series_title`, `x_order`, `series_order`, `value_formats`. |
+| `report.slicer_data(column)` | `members`, `labels`, `selected`, `bounds`, and `select`, `select_range` and `clear` to change the report. |
+
+`report.card(...)` and `report.table(...)` are shorter names for the first two.
 
 * **Total row:** last, as the measure evaluated over all the rows (not a sum of
   them), as in Power BI. Pass `totals=False` to leave it out.
@@ -355,6 +374,7 @@ descriptions, and values use format strings.
 
 ```python
 # app.py
+import altair as alt
 import streamlit as st
 
 import semantic_polars.streamlit as pst
@@ -397,7 +417,97 @@ pst.table(
 * **The full demo:** `examples/sales_report/app.py` adds a date range slicer, more
   cards and a second chart.
 
-## 10. Running totals and percent of parent
+## 10. Customize a visual, or draw your own
+
+**Change an option.** Every `pst` visual passes extra keyword arguments on to the
+Streamlit call that draws it: `st.metric`, `st.dataframe`, `st.altair_chart`,
+`st.multiselect`, `st.selectbox` or `st.date_input`. What you pass wins, and what you
+don't pass still comes from the measure's or column's properties.
+
+**Draw it yourself.** Take the data from the report with the calls in
+[recipe 8](#8-cards-and-tables-for-any-front-end) and call Streamlit directly. The data
+is filtered by the page either way.
+
+```python
+# app.py (continued)
+st.header("Customized")
+
+# My own slicer. Draw slicers before the visuals they filter.
+category = report.slicer_data(Product["Category"])
+category.select(
+    st.pills(
+        category.label,
+        category.members,
+        selection_mode="multi",
+        format_func=category.format,
+        help=category.help,
+    )
+)
+
+left, right = st.columns(2)
+with left:  # an option or two
+    pst.card(report, model["Sales Amount"], label="Revenue", border=True, help="Before returns.")
+with right:  # the data, drawn by hand
+    margin = report.card_data(model["Margin %"], delta=model["Sales YoY %"])
+    with st.container(border=True):
+        st.metric(**pst.metric_kwargs(margin) | {"delta_color": "off"})
+        st.caption(f"{margin.delta_text or 'No'} sales growth")
+
+pst.table(
+    report,
+    [Product["Product"]],
+    [model["Sales Amount"], model["Units"]],
+    column_config={"Product": st.column_config.TextColumn(width="large"), "Units": "Items"},
+)
+pst.bar_chart(
+    report,
+    Date["Month"],
+    model["Sales Amount"],
+    customize=lambda chart: chart.mark_bar(color="teal").properties(title="Sales by month"),
+)
+
+# My own chart that filters the other visuals when clicked.
+by_store = report.chart_data(Store["Store"], model["Sales Amount"], name="stores")
+
+
+def store_clicked():
+    points = st.session_state["stores"].selection.get("store", [])
+    clicked = by_store.x_values(point["x_label"] for point in points)
+    pst.cross_filter("stores", Store["Store"], clicked)
+
+
+pick = alt.selection_point(name="store", fields=["x_label"])
+pie = (
+    alt.Chart(by_store.frame.select("x_label", "value", "text").to_pandas())
+    .mark_arc(innerRadius=50)
+    .encode(
+        theta="value",
+        color=alt.Color("x_label", sort=by_store.x_order, title=by_store.x_title),
+        opacity=alt.condition(pick, alt.value(1), alt.value(0.3)),
+        tooltip=[
+            alt.Tooltip("x_label", title=by_store.x_title),
+            alt.Tooltip("text", title="Sales"),
+        ],
+    )
+    .add_params(pick)
+)
+st.altair_chart(pie, key="stores", on_select=store_clicked)
+```
+
+* **Tables:** your `column_config` is merged with the default one, so a new width keeps
+  the label and help. A string is a new label, and `None` hides the column. Cells are
+  formatted text. For number columns, progress bars or sparklines, pass
+  `report.table_data(...).labeled()` to `st.dataframe` with
+  `column_config=pst.column_config(data, {...})`.
+* **Charts:** `customize` gets the Altair chart and returns the one to draw.
+* **Clicks:** `pst.cross_filter(name, column, values)` records a click from your own
+  visual. Call it in the visual's callback, and give the same `name` to its `*_data`
+  call so it doesn't filter itself. On a `pst` visual, your `on_select` callback runs
+  after the built-in filtering, and `on_select="ignore"` turns clicking off.
+* **Slicers:** use one slicer per column. A second one on the same column replaces the
+  first one's pick.
+
+## 11. Running totals and percent of parent
 
 Visual calculations run on a query's result, as in Power BI. Write them as you would in
 Power BI's formula bar. More: [Visual calculations](visual-calculations.md).
@@ -414,7 +524,7 @@ result = visual_calc(
 assert result.filter(pl.col("Date[Year]") == 2025)["[Running in year]"].max() == 102.0
 ```
 
-## 11. Start from a Power BI model
+## 12. Start from a Power BI model
 
 If the model already exists in Power BI, save the report as a Power BI project
 (`.pbip`) and import its `.SemanticModel` folder. Measures, calculated columns,
@@ -453,7 +563,7 @@ for note in shop.import_notes:  # what was left out or needs attention
 * `overrides={"Measure name": "other DAX"}` replaces a measure that uses something
   the engine doesn't evaluate.
 
-## 12. Pitfalls
+## 13. Pitfalls
 
 | Watch for | What to do |
 |---|---|

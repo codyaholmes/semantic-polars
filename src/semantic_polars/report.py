@@ -11,6 +11,16 @@ can feed Dash, FastAPI, a notebook or anything else.
     card = report.card(total_sales)                         # Card: label, value, text
     visual = report.table([Product["Color"]], [total_sales])  # rows with a total row
 
+Every visual has a data call that returns what the visual shows and leaves the drawing
+to you. Each one is filtered by the page's selections, takes its defaults from the
+model's display names, descriptions and format strings, and imports no UI framework:
+
+* ``card_data`` returns a :class:`Card`: label, value, text, help and an optional delta.
+* ``table_data`` returns a :class:`Visual`: raw and formatted rows, with a total row.
+* ``chart_data`` returns a :class:`ChartData`: one row per point, with titles and order.
+* ``slicer_data`` returns a :class:`Slicer`: the choices, what is picked, and ``select``
+  to write a pick back to the report.
+
 How the queries are built follows Power BI:
 
 * A slicer selection is a filter table on its column, ``TREATAS({values}, <column>)``,
@@ -29,8 +39,9 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from functools import cached_property
+from typing import Any, cast
 
 import polars as pl
 
@@ -41,7 +52,18 @@ from .expr import TableExpr
 from .model import Model
 from .objects import Column, Measure
 
-__all__ = ["Card", "Field", "Report", "Selection", "Visual", "format_value"]
+__all__ = [
+    "Card",
+    "ChartData",
+    "Field",
+    "Report",
+    "Selection",
+    "Slicer",
+    "Visual",
+    "format_value",
+]
+
+BLANK_LABEL = "(Blank)"  # what Power BI shows for BLANK in a slicer, an axis or a card
 
 Value = Any
 ValueSpec = Measure | tuple[str, Any]  # a measure, or (name, expression)
@@ -142,11 +164,13 @@ class Selection:
 
 @dataclass
 class Card:
-    """One value, as a card visual shows it."""
+    """One value, as a card visual shows it, with an optional second value (``delta``)
+    such as growth over last year. ``text`` is empty when the value is BLANK."""
 
     field: Field
     value: Value
     text: str
+    delta: Card | None = None
 
     @property
     def label(self) -> str:
@@ -155,6 +179,20 @@ class Card:
     @property
     def tooltip(self) -> str | None:
         return self.field.tooltip
+
+    @property
+    def help(self) -> str | None:
+        """The same as ``tooltip``, under the name Streamlit uses."""
+        return self.field.tooltip
+
+    @property
+    def delta_value(self) -> Value:
+        return None if self.delta is None else self.delta.value
+
+    @property
+    def delta_text(self) -> str | None:
+        """The delta as text, or None when there is no delta or it's BLANK."""
+        return None if self.delta is None else self.delta.text or None
 
 
 @dataclass
@@ -178,9 +216,133 @@ class Visual:
         """The data without the total row."""
         return self.data if self.total is None else self.data.head(self.total)
 
+    def label(self, key: str) -> str:
+        """The column of ``text`` that shows the field with this key."""
+        for f, name in zip(self.fields, self.text.columns, strict=True):
+            if f.key == key:
+                return name
+        raise KeyError(key)
+
+    def labeled(self) -> pl.DataFrame:
+        """The raw values with the column names of ``text``, and decimals as floats, for
+        a front end that formats or plots the numbers itself."""
+        named = self.data.rename(dict(zip(self.data.columns, self.text.columns, strict=True)))
+        return named.with_columns(pl.col(pl.Decimal).cast(pl.Float64))
+
     def row_values(self, index: int) -> dict[str, Value]:
         """The row columns' values of one data row, by field key."""
         return {f.key: self.data[f.key][index] for f in self.rows}
+
+
+@dataclass
+class ChartData:
+    """The points of a chart, one row each, in drawing order.
+
+    ``frame`` has these columns:
+
+    * ``x``: the category's raw value, and ``x_label``: the same as text;
+    * ``series``: the series' name (the measure's label when there is no series column);
+    * ``value``: the number to plot, as a float, and ``text``: the same, formatted.
+
+    ``x_order`` and ``series_order`` list the labels in the model's sort order, for a
+    chart library that would otherwise sort them alphabetically. ``value_formats`` maps
+    each series to its DAX format string.
+    """
+
+    frame: pl.DataFrame
+    x_title: str
+    y_title: str
+    series_title: str
+    x_order: list[str]
+    series_order: list[str]
+    x_format: str | None
+    value_formats: dict[str, str | None]
+    visual: Visual
+
+    def x_values(self, labels: Iterable[str]) -> list[Value]:
+        """The raw values behind some x labels, to turn a click on the chart into a
+        selection: ``report.select(column, data.x_values(clicked), source=name)``."""
+        by_label = dict(zip(self.frame["x_label"], self.frame["x"], strict=True))
+        return [by_label[label] for label in labels if label in by_label]
+
+
+@dataclass
+class Slicer:
+    """A slicer on one column: its choices, what is picked, and how to change that.
+
+    ``members`` are the raw values it offers, in order, with BLANK (None) last.
+    ``selection`` is the slicer selection on the column now, or None. ``select``,
+    ``select_range`` and ``clear`` write to the report, so every visual evaluated
+    afterwards is filtered.
+    """
+
+    report: Report
+    column: Column
+    field: Field
+    members: list[Value]
+    source: str | None = None
+
+    @property
+    def label(self) -> str:
+        return self.field.label
+
+    @property
+    def help(self) -> str | None:
+        return self.field.tooltip
+
+    @cached_property
+    def _texts(self) -> dict[Value, str]:
+        fmt, culture = self.field.format_string, self.report.model.culture
+        plain = {v: _member_text(v) for v in self.members}
+        if not fmt:
+            return plain
+        texts = {
+            v: BLANK_LABEL if v is None else format_value(v, fmt, culture) for v in self.members
+        }
+        # Two members that look the same (days shown as "Jan 2024") can't be told apart.
+        return texts if len(set(texts.values())) == len(texts) else plain
+
+    @property
+    def labels(self) -> list[str]:
+        """Each member as text, in the order of ``members``."""
+        return [self._texts[v] for v in self.members]
+
+    def format(self, value: Value) -> str:
+        """One member as text (a ``format_func`` for a widget)."""
+        return self._texts[value] if value in self._texts else _member_text(value)
+
+    @property
+    def selection(self) -> Selection | None:
+        for s in self.report.selections:
+            if s.column is self.column and s.source == self.source:
+                return s
+        return None
+
+    @property
+    def selected(self) -> list[Value]:
+        """The values picked now (empty for no filter, or for a range)."""
+        current = self.selection
+        return list(current.values or ()) if current is not None else []
+
+    @property
+    def bounds(self) -> tuple[Value, Value] | None:
+        """The smallest and largest member, for a between slicer (None if all BLANK)."""
+        present = [v for v in self.members if v is not None]
+        return (min(present), max(present)) if present else None
+
+    def select(self, values: Any) -> None:
+        """Filter the report to one value or to a list of them. None or an empty list
+        clears the filter. To pick BLANK, pass ``[None]``."""
+        if values is not None and not isinstance(values, list | tuple | set | frozenset):
+            values = [values]
+        self.report.select(self.column, values, source=self.source)
+
+    def select_range(self, start: Value, end: Value) -> None:
+        """Filter the report to a range. None leaves an end open."""
+        self.report.select_range(self.column, start, end, source=self.source)
+
+    def clear(self) -> None:
+        self.report.clear(self.column, source=self.source)
 
 
 # --- the report -------------------------------------------------------------------------
@@ -234,14 +396,45 @@ class Report:
     # --- visuals --------------------------------------------------------------------
 
     def card(self, value: ValueSpec, *, name: str | None = None) -> Card:
-        """A card: one measure evaluated under the report's filters."""
+        """A card: one measure evaluated under the report's filters. The short form of
+        :meth:`card_data`."""
+        return self.card_data(value, name=name)
+
+    def card_data(
+        self,
+        value: ValueSpec,
+        *,
+        delta: ValueSpec | None = None,
+        label: str | None = None,
+        help: str | None = None,
+        format_string: str | None = None,
+        name: str | None = None,
+    ) -> Card:
+        """What a card shows: one measure evaluated under the report's filters, and
+        optionally a second one (``delta``).
+
+        ``label``, ``help`` and ``format_string`` replace the measure's display name,
+        description and format string (``help=""`` for no help). ``name`` is the
+        visual's name, for cross-filtering.
+        """
         key, expression, f = _value_field(value)
+        f = replace(
+            f,
+            label=f.label if label is None else label,
+            tooltip=f.tooltip if help is None else help or None,
+            format_string=f.format_string if format_string is None else format_string,
+        )
         query = SUMMARIZECOLUMNS(*self.filter_tables(name), {key: expression})
         frame = self.model.evaluate(query)
         result = frame[f.key][0] if frame.height else None
-        return Card(f, result, format_value(result, f.format_string, self.model.culture))
+        return Card(
+            f,
+            result,
+            format_value(result, f.format_string, self.model.culture),
+            None if delta is None else self.card_data(delta, name=name),
+        )
 
-    def table(
+    def table_data(
         self,
         rows: Sequence[Column],
         values: Sequence[ValueSpec],
@@ -251,7 +444,7 @@ class Report:
         sort_by: Column | ValueSpec | None = None,
         descending: bool = False,
     ) -> Visual:
-        """A table or chart: one row per combination of the row columns that has a
+        """What a table shows: one row per combination of the row columns that has a
         value, the measures as columns, and a total row at the end.
 
         Rows are sorted by ``sort_by`` (a row column or a value), else by the row
@@ -294,6 +487,134 @@ class Report:
         fields = row_fields + value_fields
         text = self._text(frame, fields, total)
         return Visual(fields, frame, text, total, row_fields, value_fields)
+
+    def table(
+        self,
+        rows: Sequence[Column],
+        values: Sequence[ValueSpec],
+        *,
+        totals: bool = True,
+        name: str | None = None,
+        sort_by: Column | ValueSpec | None = None,
+        descending: bool = False,
+    ) -> Visual:
+        """The same as :meth:`table_data`."""
+        return self.table_data(
+            rows, values, totals=totals, name=name, sort_by=sort_by, descending=descending
+        )
+
+    def chart_data(
+        self,
+        x: Column,
+        values: ValueSpec | Sequence[ValueSpec],
+        *,
+        series: Column | None = None,
+        name: str | None = None,
+        sort_by: Column | ValueSpec | None = None,
+        descending: bool = False,
+    ) -> ChartData:
+        """What a chart shows: one row per point, for one measure, several measures (a
+        series each), or one measure split by a ``series`` column (a legend).
+
+        The x axis is sorted by ``sort_by`` (``x`` or one of the values), else by the
+        column's sort order. With a series column, sorting by a value uses the value
+        of the whole category, as Power BI does.
+        """
+        # A (name, expression) pair is one value, not a list of two.
+        one = isinstance(values, Measure) or (
+            isinstance(values, tuple) and len(values) == 2 and isinstance(values[0], str)
+        )
+        specs: list[Any] = [values] if one else list(cast("Sequence[ValueSpec]", values))
+        if series is not None and len(specs) != 1:
+            raise TypeError("a chart with a series column takes exactly one value (measure)")
+        if series is None:
+            visual = self.table_data(
+                [x], specs, totals=False, name=name, sort_by=sort_by, descending=descending
+            )
+            ordered = visual
+        else:
+            visual = self.table_data([x, series], specs, totals=False, name=name)
+            ordered = visual
+            if sort_by is not None:
+                ordered = self.table_data(
+                    [x], specs, totals=False, name=name, sort_by=sort_by, descending=descending
+                )
+
+        x_field = visual.rows[0]
+        x_raw = visual.data[x_field.key]
+        x_text = _axis_labels(visual, 0)
+        names = [visual.label(f.key) for f in visual.values]
+        frames = []
+        for f, value_name in zip(visual.values, names, strict=True):
+            frames.append(
+                pl.DataFrame(
+                    {
+                        "x": x_raw,
+                        "x_label": x_text,
+                        "series": _axis_labels(visual, 1)
+                        if series is not None
+                        else pl.Series([value_name] * visual.data.height, dtype=pl.String),
+                        "value": pl.Series(
+                            [None if v is None else float(v) for v in visual.data[f.key]],
+                            dtype=pl.Float64,
+                        ),
+                        "text": visual.text[value_name],
+                    }
+                )
+            )
+        frame = pl.concat(frames)
+        x_order = _axis_labels(ordered, 0).unique(maintain_order=True).to_list()
+        if series is None:
+            series_order = names
+        else:
+            order = {v: i for i, v in enumerate(self.choices(series))}
+            pairs = zip(visual.data[visual.rows[1].key], frame["series"], strict=True)
+            present = sorted(set(pairs), key=lambda p: order.get(p[0], len(order)))
+            series_order = list(dict.fromkeys(label for _, label in present))
+        rank = {label: i for i, label in enumerate(x_order)}
+        frame = frame.sort(
+            pl.col("series").replace_strict(
+                {s: i for i, s in enumerate(series_order)}, default=None
+            ),
+            pl.col("x_label").replace_strict(rank, default=None),
+            maintain_order=True,
+        )
+        first = visual.values[0]
+        return ChartData(
+            frame=frame,
+            x_title=x_field.label,
+            y_title=first.label if len(specs) == 1 else "",
+            series_title=visual.rows[1].label if series is not None else "",
+            x_order=x_order,
+            series_order=series_order,
+            x_format=x_field.format_string,
+            value_formats=dict.fromkeys(series_order, first.format_string)
+            if series is not None
+            else {n: f.format_string for n, f in zip(names, visual.values, strict=True)},
+            visual=visual,
+        )
+
+    def slicer_data(
+        self,
+        column: Column,
+        *,
+        label: str | None = None,
+        help: str | None = None,
+        source: str | None = None,
+    ) -> Slicer:
+        """What a slicer shows, and a way to write a pick back to the report.
+
+        ``label`` and ``help`` replace the column's display name and description
+        (``help=""`` for no help). ``source`` names the visual the pick comes from, when
+        it should filter the other visuals but not that one.
+        """
+        f = _column_field(column)
+        f = replace(
+            f,
+            label=f.label if label is None else label,
+            tooltip=f.tooltip if help is None else help or None,
+        )
+        return Slicer(self, column, f, self.choices(column), source)
 
     def choices(self, column: Column) -> list[Value]:
         """The values a slicer on this column offers: all its values (BLANK last), in
@@ -354,6 +675,24 @@ class Report:
                 texts[total] = "Total"
             columns[_unique(f.label, columns)] = texts
         return pl.DataFrame(columns, schema=dict.fromkeys(columns, pl.String))
+
+
+def _member_text(value: Value) -> str:
+    if value is None:
+        return BLANK_LABEL
+    if isinstance(value, dt.datetime) and value.time() == dt.time():
+        return f"{value.month}/{value.day}/{value.year}"
+    return str(value)
+
+
+def _axis_labels(visual: Visual, index: int) -> pl.Series:
+    """One row column as text, with BLANK shown the way Power BI shows it on an axis."""
+    raw = visual.data[visual.rows[index].key]
+    texts = visual.text[visual.text.columns[index]]
+    return pl.Series(
+        [BLANK_LABEL if v is None else t for v, t in zip(raw, texts, strict=True)],
+        dtype=pl.String,
+    )
 
 
 def _unique(label: str, taken: Mapping[str, Any]) -> str:
